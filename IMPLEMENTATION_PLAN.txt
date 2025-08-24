@@ -1,0 +1,198 @@
+FULL APP IMPLEMENTATION PLAN (Supabase + Stripe + MCP)
+
+0) Goals and Scope
+- Make the current MVP fully functional with Supabase (auth, data, RLS) and Stripe (billing, customer portal, webhooks)
+- Keep UX consistent with existing AppShell and components/ui/*
+- Use MCP providers for Supabase and Stripe to automate schema, data ops, and billing flows
+- Use Make.com for external automations and webhook scenarios
+
+1) Prerequisites & Environment
+- Create .env.local with:
+  NEXT_PUBLIC_SUPABASE_URL=<your>
+  NEXT_PUBLIC_SUPABASE_ANON_KEY=<your>
+  SUPABASE_SERVICE_ROLE_KEY=<your>
+  NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=<your>
+  STRIPE_SECRET_KEY=<your>
+  STRIPE_WEBHOOK_SECRET=<your>
+  NEXT_PUBLIC_APP_URL=http://localhost:3000
+  MAKE_WEBHOOK_URL_<ALIAS>=https://hook.integromat.com/...
+- Enable MCP: Supabase MCP + Stripe MCP in Cursor, authorize project access
+- Set project URL and domain for OAuth redirects and Stripe return URLs
+
+2) Supabase Project Setup
+2.1) Auth & Organizations
+- Enable email/password auth and (optional) OAuth providers
+- Tables:
+  profiles(id uuid pk -> auth.users.id, email text, name text, avatar_url text, created_at)
+  workspaces(id uuid pk, name text, created_by uuid ref profiles.id, plan text, created_at)
+  memberships(id uuid pk, workspace_id uuid ref workspaces, user_id uuid ref profiles, role text["owner","admin","member"], created_at)
+
+2.2) App Domain Data
+- leads(id, workspace_id, name, email, phone, channel, intent, status, owner, created_at)
+- conversations(id, workspace_id, subject, created_at)
+- messages(id, conversation_id, sender_id nullable, direction ["in","out"], body, channel, created_at)
+- knowledge_articles(id, workspace_id, title, category, content, updated_at)
+- channels(id, workspace_id, type["email","whatsapp","sms","webchat"], status, config jsonb, created_at)
+- analytics_events(id, workspace_id, type, meta jsonb, occurred_at)
+
+2.3) Billing Linkage
+- workspace_billing(id, workspace_id, stripe_customer_id, stripe_subscription_id, price_id, status, current_period_end)
+
+2.4) RLS Policies (row level security)
+- Enable RLS on all tables
+- Policies:
+  profiles: user can select/update own row
+  workspaces: member can select workspace rows they belong to
+  memberships: users can select rows where user_id = auth.uid()
+  all workspace-scoped tables: user with membership in workspace can select/insert/update rows for that workspace; restrict destructive ops to owners/admins
+
+2.5) Supabase Functions/Triggers (optional)
+- Trigger to soft-enforce plan limits (e.g., max team members, max channels) via check constraints or triggers
+- Trigger to maintain analytics aggregates (optional)
+
+2.6) Seed Data (dev only)
+- Create one workspace + membership for the logged-in user
+- Add sample leads, conversations, knowledge articles
+
+3) Stripe Setup
+3.1) Stripe Products/Prices
+- Create products: Starter, Pro; monthly/annual prices
+- Capture price IDs in env or query via Stripe
+
+3.2) Checkout & Customer Portal
+- API route: POST /api/billing/create-checkout-session
+  - Creates/attaches customer by workspace
+  - Redirects to Stripe Checkout with price
+- API route: POST /api/billing/create-portal-session
+  - Creates portal session for current workspace customer
+
+3.3) Webhooks
+- Route: POST /api/stripe/webhook
+  - Handle: checkout.session.completed → create subscription + map to workspace_billing
+  - Handle: customer.subscription.updated/deleted → update plan status/period end
+  - Verify signature with STRIPE_WEBHOOK_SECRET
+
+4) Client/Server Wiring (Next.js)
+4.1) Supabase Client
+- Create lib/supabase/server.ts for server client (cookies), lib/supabase/client.ts for client-side
+- Create lib/auth.ts helpers: getCurrentUser, getCurrentWorkspace, requireAuth
+
+4.2) Auth Guarding
+- Middleware or server components to redirect unauthenticated users to /login
+- Workspace scoping via route groups or context: store active workspace in cookies or by selection in topbar dropdown
+
+4.3) Data Access Pattern
+- Read-heavy pages: server components fetching via Supabase server client
+- Interactive sections: client components with optimistic updates
+- Realtime: subscribe to changes on conversations/messages/leads
+
+5) Page-by-Page Implementation
+5.1) Login/Signup
+- Wire forms to Supabase Auth (signInWithPassword, signUp)
+- On first signup, create profile, default workspace, membership(owner)
+
+5.2) Overview (app/app/overview)
+- Fetch KPIs from Supabase (counts: new leads, conversation volume, response time approximations)
+- Replace hardcoded numbers with queries/aggregates
+
+5.3) Conversations (app/app/conversations)
+- List threads by workspace from conversations + latest message join
+- Message view pulling from messages ordered by created_at
+- Compose box (demo only initially); later: route sends via channel provider or Make.com scenario
+- Realtime: subscribe to new messages for active conversation
+
+5.4) Leads (app/app/leads)
+- Table backed by leads
+- Filters: status, search by name/email
+- Dialogs: add lead, import CSV (demo), owner/status changes → persist to Supabase
+
+5.5) Knowledge (app/app/knowledge and [id])
+- Grid from knowledge_articles
+- Add article modal; detail page by id
+
+5.6) Automations (app/app/automations)
+- UI to show connected Make.com webhooks and sample scenarios (tour scheduling, SLA alerts)
+- Buttons to send test payloads to Make.com webhooks
+
+5.7) Analytics (app/app/analytics)
+- Replace mock data with queries from analytics_events and/or aggregates
+- Keep charts client-side: already marked as "use client"
+
+5.8) Channels (app/app/channels)
+- Show available channel types
+- For MVP: store placeholder connection state in channels table with simple JSON config
+- Later: connect provider credentials via encrypted config (KMS or Supabase Vault)
+
+5.9) Billing (app/app/billing)
+- Replace placeholders with:
+  - Current plan, subscription status from workspace_billing
+  - Buttons: "Change Plan" → Checkout; "View Invoices" → Portal
+
+5.10) Settings (app/app/settings)
+- Profile: update profiles
+- Notifications (demo) and Integrations: reflect channels
+- Team: list memberships; invite by email (creates pending membership, email via Make.com)
+- Security: password flow through Supabase (or link to reset)
+
+5.11) Help (app/app/help)
+- Keep as static for MVP; optionally surface knowledge search
+
+6) Server/API Routes
+- /api/auth/callbacks (only if using OAuth providers)
+- /api/billing/create-checkout-session
+- /api/billing/create-portal-session
+- /api/stripe/webhook
+- /api/automations/<alias>: forwards to MAKE_WEBHOOK_URL_<ALIAS>
+
+7) Make.com Automations
+- Scenarios for: new lead enrichment, SLA warnings, tour scheduling, outbound replies
+- Each scenario exposes a webhook; app calls /api/automations/<alias>
+- Store scenario statuses/URLs in Supabase to allow toggling per workspace
+
+8) Plan Limits & Gating
+- Based on workspaces.plan and workspace_billing.status
+- Gate features in UI (e.g., number of channels, team size)
+- Enforce in DB via constraints or checks where sensible
+
+9) Security & Policies
+- Strict RLS, avoid exposing service role on client
+- Validate requests on API routes with workspace membership checks
+- Secrets: keep Stripe secret and service role on server only
+
+10) MCP Usage (Execution Flow)
+- Supabase MCP: run SQL for schema, policies, seeds; run admin selects safely
+- Stripe MCP: create products/prices (dev), inspect customers/subscriptions during dev
+- Keep a db/migrations.sql checked in; MCP applies it to dev and prod
+
+11) Deployment
+- Vercel project with envs set
+- Stripe webhook configured to Vercel function URL
+- Supabase CORS/domains set to app URL
+
+12) QA Checklist
+- Auth flows (signup/login/logout)
+- Workspace switching and data isolation
+- CRUD for leads/conversations/knowledge
+- Realtime message updates
+- Billing: checkout, portal, webhook status sync
+- Automations: Make.com webhooks invoked and handled
+- Accessibility and responsive checks
+
+13) Rollout Strategy
+- Phase 1: Auth, Workspace, Leads + Knowledge live
+- Phase 2: Conversations (read + demo send), Channels, Analytics (basic)
+- Phase 3: Billing end-to-end
+- Phase 4: Automations + provider connections
+
+14) Time Estimate (rough)
+- Phase 1: 1–2 days
+- Phase 2: 2–3 days
+- Phase 3: 1–2 days
+- Phase 4: 1–2 days
+
+15) Deliverables
+- Working app with live Supabase + Stripe wiring
+- Migrations SQL, API routes, env templates
+- Minimal docs (README: env, run, deploy)
+
+END
