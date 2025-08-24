@@ -242,7 +242,8 @@ export default function ConversationsPage() {
                   <Checkbox
                     checked={selectedThreads.includes(thread.id)}
                     onCheckedChange={(checked) => {
-                      if (checked) {
+                      const isChecked = checked === true
+                      if (isChecked) {
                         setSelectedThreads([...selectedThreads, thread.id])
                       } else {
                         setSelectedThreads(selectedThreads.filter((id) => id !== thread.id))
